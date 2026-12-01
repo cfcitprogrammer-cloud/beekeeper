@@ -13,6 +13,7 @@ import {
   ChevronRightIcon,
   Columns3Icon,
   DownloadIcon,
+  EyeIcon,
   FileTextIcon,
   FilterIcon,
   LayersIcon,
@@ -124,7 +125,65 @@ function initials(value: string) {
   )
 }
 
+/** Accept only http(s) URLs and local paths - never javascript: or data: URLs. */
+function photoUrl(value: unknown): string | null {
+  if (typeof value !== "string") return null
+  const url = value.trim()
+  return /^(https?:\/\/|\/)/i.test(url) ? url : null
+}
+
+/** The bucket is private, so the browser cannot fetch it directly. This route
+ *  signs the object with the caller's session and redirects. Thumbnails ask
+ *  for a 48px transform, so only a few bytes are downloaded. */
+function photoHref(url: string, size: "thumb" | "full") {
+  return `/api/photo?${new URLSearchParams({ path: url, size }).toString()}`
+}
+
+type ViewedPhoto = { url: string; label: string }
+
+function PhotoThumbnail({
+  url,
+  label,
+  onOpen,
+}: {
+  url: string
+  label: string
+  onOpen: (photo: ViewedPhoto) => void
+}) {
+  return (
+    <button
+      type="button"
+      onClick={(event) => {
+        event.stopPropagation()
+        onOpen({ url, label })
+      }}
+      aria-label={`View full-size ${label.toLowerCase()}`}
+      className="inline-flex size-6 items-center justify-center overflow-hidden rounded border bg-muted"
+    >
+      {/* eslint-disable-next-line @next/next/no-img-element */}
+      <img
+        src={photoHref(url, "thumb")}
+        alt={label}
+        width={24}
+        height={24}
+        loading="lazy"
+        decoding="async"
+        onError={(event) => {
+          const image = event.currentTarget
+          // If the transform is unavailable, fall back to the full signed image.
+          if (!image.dataset.fallback) {
+            image.dataset.fallback = "true"
+            image.src = photoHref(url, "full")
+          }
+        }}
+        className="size-full object-cover"
+      />
+    </button>
+  )
+}
+
 function columnLabel(config: EntityConfig, column: string, field?: FieldDef) {
+  if (config.key === "attendances" && column === "clock_in_photo") return "Photo"
   if (column === "full_name" && config.key === "employees") return "Full Name"
   if (column === "contact_number" && config.key === "accounts") return "Contact Number"
   if (config.key === "cash_advances" && (column === "department" || column === "position")) {
@@ -200,6 +259,7 @@ export function EntityManager({
     Record<string, { value: string; label: string }[]>
   >({})
   const [error, setError] = React.useState<string | null>(null)
+  const [viewingPhoto, setViewingPhoto] = React.useState<ViewedPhoto | null>(null)
   const [editing, setEditing] = React.useState<EntityRow | null>(null)
   const [formOpen, setFormOpen] = React.useState(false)
   const [values, setValues] = React.useState<Record<string, unknown>>({})
@@ -218,7 +278,11 @@ export function EntityManager({
     (field) => field.type !== "json"
   )
   const showActions =
-    canUpdate || canDelete || config.key === "employees" || childCount > 0
+    canUpdate ||
+    canDelete ||
+    config.key === "employees" ||
+    config.key === "attendances" ||
+    childCount > 0
   const allColumns = React.useMemo(
     () => [
       ...new Set([
@@ -725,6 +789,15 @@ export function EntityManager({
               {rows.map((row, index) => {
                 const rowId = String(row.id ?? index)
                 const selected = selectedId === rowId
+                const rowPhoto =
+                  config.key === "attendances" ? photoUrl(row.clock_in_photo) : null
+                const rowOutPhoto =
+                  config.key === "attendances" ? photoUrl(row.clock_out_photo) : null
+                const rowViewPhoto = rowPhoto
+                  ? { url: rowPhoto, label: "Time-in photo" }
+                  : rowOutPhoto
+                    ? { url: rowOutPhoto, label: "Time-out photo" }
+                    : null
                 return (
                   <tr
                     key={rowId}
@@ -762,6 +835,37 @@ export function EntityManager({
                             >
                               {text}
                             </Badge>
+                          ) : column === "clock_in_photo" ? (
+                            <div className="flex items-center gap-1">
+                              {rowPhoto ? (
+                                <PhotoThumbnail
+                                  url={rowPhoto}
+                                  label="Time-in photo"
+                                  onOpen={setViewingPhoto}
+                                />
+                              ) : (
+                                <span
+                                  title="No time-in photo"
+                                  className="inline-flex size-6 items-center justify-center rounded border border-dashed text-[10px] text-muted-foreground"
+                                >
+                                  —
+                                </span>
+                              )}
+                              {rowOutPhoto ? (
+                                <PhotoThumbnail
+                                  url={rowOutPhoto}
+                                  label="Time-out photo"
+                                  onOpen={setViewingPhoto}
+                                />
+                              ) : (
+                                <span
+                                  title="No time-out photo"
+                                  className="inline-flex size-6 items-center justify-center rounded border border-dashed text-[10px] text-muted-foreground"
+                                >
+                                  —
+                                </span>
+                              )}
+                            </div>
                           ) : withAvatar && value !== "—" ? (
                             <span className="inline-flex max-w-56 items-center gap-2">
                               <span className="inline-flex size-5 shrink-0 items-center justify-center rounded-full bg-muted text-[9px] font-medium text-muted-foreground">
@@ -784,6 +888,16 @@ export function EntityManager({
                         className="px-3 py-2 text-right whitespace-nowrap"
                         onClick={(event) => event.stopPropagation()}
                       >
+                        {rowViewPhoto ? (
+                          <Button
+                            variant="ghost"
+                            size="icon-xs"
+                            onClick={() => setViewingPhoto(rowViewPhoto)}
+                            aria-label="View attendance photo"
+                          >
+                            <EyeIcon />
+                          </Button>
+                        ) : null}
                         {config.key === "employees" && row.id ? (
                           <Link
                             href={`/employees/201/${row.id}`}
@@ -1045,6 +1159,28 @@ export function EntityManager({
           </DrawerFooter>
         </DrawerContent>
       </Drawer>
+
+      <Dialog
+        open={Boolean(viewingPhoto)}
+        onOpenChange={(open) => {
+          if (!open) setViewingPhoto(null)
+        }}
+      >
+        <DialogContent className="max-w-3xl">
+          <DialogHeader>
+            <DialogTitle>{viewingPhoto?.label ?? "Attendance photo"}</DialogTitle>
+            <DialogDescription>Full-size attendance photo.</DialogDescription>
+          </DialogHeader>
+          {viewingPhoto ? (
+            // eslint-disable-next-line @next/next/no-img-element
+            <img
+              src={photoHref(viewingPhoto.url, "full")}
+              alt={viewingPhoto.label}
+              className="mx-auto max-h-[70vh] w-full object-contain"
+            />
+          ) : null}
+        </DialogContent>
+      </Dialog>
     </div>
   )
 }

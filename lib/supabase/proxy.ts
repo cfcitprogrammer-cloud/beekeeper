@@ -29,6 +29,12 @@ function redirectWithCookies(request: NextRequest, response: NextResponse, pathn
  * authenticated layouts and onboarding page, where a profile read is safe.
  */
 export async function updateSession(request: NextRequest) {
+  // /api/v1 is a bearer-token API consumed by the mobile client. Browser
+  // session cookies are irrelevant there, and redirecting would break it.
+  if (request.nextUrl.pathname.startsWith("/api/v1")) {
+    return NextResponse.next({ request })
+  }
+
   const url = process.env.NEXT_PUBLIC_SUPABASE_URL
   const anonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY
 
